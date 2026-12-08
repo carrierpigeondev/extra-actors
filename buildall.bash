@@ -17,7 +17,7 @@ ACTOR="unzip-actor"
 # c++ for Windows API
 ACTOR="windows-shortcut-actor"
 (
-  cd "./${ACTOR}"                                                            &&
-  x86_64-w64-mingw32-g++ main.cpp -o "${ACTOR}.exe" -lole32 -luuid -lshell32 &&
+  cd "./${ACTOR}"                                                                    &&
+  x86_64-w64-mingw32-g++ main.cpp -o "${ACTOR}.exe" -lole32 -luuid -lshell32 -static &&
   mv "${ACTOR}.exe" "../_binaries/${ACTOR}-x86_64-windows.exe"
 )
