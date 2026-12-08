@@ -3,14 +3,20 @@
 // I am using mingw64-gcc for my Fedora Linux development (see the
 // buildall.bash file in the parent directory of this project).
 
+#define _WIN32_WINNT 0x0600
+
 #include <windows.h>
 #include <shellapi.h>
-#include <shobjidl.h>
 
 #include <cstdio>
 #include <cwchar>
 #include <fcntl.h>
 #include <io.h>
+#include <vector>
+
+#ifndef SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE
+#define SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE 0x2
+#endif
 
 /// according to API spec:
 ///   - argv[0] : program name
@@ -41,53 +47,96 @@ int main()
         return 1;
     }
 
-    HRESULT hr = CoInitialize(nullptr);
+    // Determine the required absolute path buffer size.
+    DWORD required = GetFullPathNameW(
+        argv[2],
+        0,
+        nullptr,
+        nullptr
+    );
 
-    if (FAILED(hr))
+    if (required == 0)
     {
-        fprintf(stderr, "COM initialization failed.\n");
+        fprintf(
+            stderr,
+            "Path resolution failed: Windows error %lu\n",
+            GetLastError()
+        );
+
         LocalFree(argv);
         return 1;
     }
 
-    IShellLinkW* link = nullptr;
-    IPersistFile* file = nullptr;
+    std::vector<wchar_t> target(required);
 
-    hr = CoCreateInstance(
-        CLSID_ShellLink,
-        nullptr,
-        CLSCTX_INPROC_SERVER,
-        IID_PPV_ARGS(&link)
+    DWORD written = GetFullPathNameW(
+        argv[2],
+        required,
+        target.data(),
+        nullptr
     );
 
-    if (SUCCEEDED(hr))
-        hr = link->SetPath(argv[2]);
-
-    if (SUCCEEDED(hr))
-        hr = link->QueryInterface(IID_PPV_ARGS(&file));
-
-    if (SUCCEEDED(hr))
-        hr = file->Save(argv[3], TRUE);
-
-    if (file != nullptr)
-        file->Release();
-
-    if (link != nullptr)
-        link->Release();
-
-    CoUninitialize();
-    LocalFree(argv);
-
-    if (FAILED(hr))
+    if (written == 0 || written >= required)
     {
-        fprintf(
-            stderr,
-            "Shortcut creation failed: HRESULT 0x%08lX\n",
-            static_cast<unsigned long>(hr)
-        );
-
+        fprintf(stderr, "Path resolution failed.\n");
+        LocalFree(argv);
         return 1;
     }
 
-    return 0;
+    // Attempt to create a symbolic link without elevation.
+    BOOL success = CreateSymbolicLinkW(
+        argv[3],
+        target.data(),
+        SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE
+    );
+
+    // Retry without the flag for older Windows versions.
+    if (!success && GetLastError() == ERROR_INVALID_PARAMETER)
+    {
+        success = CreateSymbolicLinkW(
+            argv[3],
+            target.data(),
+            0
+        );
+    }
+
+    if (success)
+    {
+        LocalFree(argv);
+        return 0;
+    }
+
+    DWORD symlink_error = GetLastError();
+
+    // Fall back to a hard link if privileges are unavailable.
+    if (symlink_error == ERROR_PRIVILEGE_NOT_HELD ||
+        symlink_error == ERROR_ACCESS_DENIED)
+    {
+        success = CreateHardLinkW(
+            argv[3],
+            target.data(),
+            nullptr
+        );
+
+        if (success)
+        {
+            LocalFree(argv);
+            return 0;
+        }
+
+        fprintf(
+            stderr,
+            "Hard link creation failed: Windows error %lu\n",
+            GetLastError()
+        );
+    }
+
+    fprintf(
+        stderr,
+        "Symbolic link creation failed: Windows error %lu\n",
+        symlink_error
+    );
+
+    LocalFree(argv);
+    return 1;
 }
